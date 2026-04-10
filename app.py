@@ -1,10 +1,9 @@
 from telegram import Update
 from telegram.ext import ApplicationBuilder, MessageHandler, filters, ContextTypes
-# import torch
+from telegram.ext import CommandHandler
 
-from transformers import pipeline
-
-from config import *
+from model import Model
+import config
 
 from datetime import datetime
 
@@ -20,47 +19,71 @@ def log_message(user, text, answer):
         )
 
 
-class Model:
-    def __init__(self):
-        self.pipe = pipeline('text-generation',
-                             model=MODEL_NAME,
-                             # token=HF_TOKEN,
-                             # device_map='auto',
-                             # torch_dtype=torch.float16
-                             )
-
-    def get_answer(self, message):
-        messages = [
-            {"role": "system", "content": "Answer briefly in 1-2 complete sentences."},
-            {"role": "user", "content": message}
-        ]
-
-        response = self.pipe(messages,
-                             max_new_tokens=70,
-                             temperature=0.7,
-                             top_p=0.9,
-                             do_sample=True,
-                             eos_token_id=self.pipe.tokenizer.eos_token_id,
-                             repetition_penalty=1.1)
-        # print(response)
-        return response[0]['generated_text'][-1]['content']
-
-
 async def user_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_text = update.message.text
     user = update.message.from_user
 
-    answer = model.get_answer(user_text)
+    if user.id not in users_messages_history:
+        users_messages_history[user.id] = []
 
-    log_message(user, user_text, answer)
-    await update.message.reply_text(answer)
+    print(f'{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} from user {user.username}; id {user.id}')
 
 
-model = Model()
+    messages = [
+        {"role": "system", "content": "You are a helpful assistant. Answer briefly and correctly."},
+    ] + users_messages_history[user.id] + [{"role": "user", "content": user_text}]
+
+    try:
+        answer = generating_model.get_model_answers(messages)
+        log_message(user, user_text, answer)
+
+        users_messages_history[user.id].append({"role": "user", "content": user_text})
+        users_messages_history[user.id].append({"role": "assistant", "content": answer})
+        users_messages_history[user.id] = users_messages_history[user.id][-config.DIALOG_HISTORY_LEN:]
+
+        await update.message.reply_text(answer)
+    except Exception as e:
+        print(e)
+        await update.message.reply_text(config.ERROR_MESSAGE)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Бот с LLM\n"
+        "Напишите сообщение - будет короткий ответ\n"
+        "Команды:\n"
+        "/help - помощь\n"
+        "/clear - очистить историю\n"
+    )
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Напишите вопрос и будет ответ"
+        "Команды:"
+    )
+
+
+async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.message.from_user
+    users_messages_history[user.id] = []
+
+    await update.message.reply_text(
+        "История диалога очищена."
+    )
+
+
+# model = Model()
+users_messages_history = {}
+
+generating_model = Model(config.MODEL_NAME, config.HF_TOKEN)
 
 
 if __name__ == "__main__":
-    app = ApplicationBuilder().token(TGBOT_TOKEN).build()
+    app = ApplicationBuilder().token(config.TGBOT_TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("clear", clear_command))
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, user_answer))
 
